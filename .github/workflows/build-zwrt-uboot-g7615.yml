@@ -1,0 +1,134 @@
+name: Build ZWRT U-Boot (ZTE G7615 / ZX279132)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_probe:
+        description: "同时编译只读探针版 zte_g7615_probe（建议开启，供 TTL 纯内存首测）"
+        type: boolean
+        default: true
+      uboot_ref:
+        description: "zwrt-uboot 分支或 commit SHA（留空用 main）"
+        required: false
+        default: "main"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout config repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            build-essential gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            bison flex bc libssl-dev device-tree-compiler python3 \
+            python3-pyelftools pkg-config file xxd curl
+
+      - name: Clone fxfall/zwrt-uboot
+        id: uboot
+        env:
+          UBOOT_REF: ${{ inputs.uboot_ref || 'main' }}
+        run: |
+          git clone --depth=1 https://github.com/fxfall/zwrt-uboot.git zwrt-uboot
+          if [ "${UBOOT_REF}" != "main" ]; then
+            git -C zwrt-uboot fetch --depth=1 origin "${UBOOT_REF}"
+            git -C zwrt-uboot checkout --detach FETCH_HEAD
+          fi
+          SHA=$(git -C zwrt-uboot rev-parse --short HEAD)
+          DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=uboot-g7615-${DATE}-${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Build U-Boot .uimg (g7615 + optional probe)
+        working-directory: zwrt-uboot
+        env:
+          BUILD_PROBE: ${{ github.event_name != 'workflow_dispatch' || inputs.build_probe }}
+        run: |
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          mkdir -p out
+
+          # 正式版：ZX279132 / G7615 V1，入口 0x81000000，独立 .uimg <= 256 KiB
+          make O=out/build_g7615 zte_g7615_defconfig
+          make O=out/build_g7615 -j$(nproc) u-boot.bin
+          out/build_g7615/tools/mkimage -A arm64 -O u-boot -T standalone -C none \
+            -a 0x81000000 -e 0x81000000 -n "ZWRT-2026.10-g7615" \
+            -d out/build_g7615/u-boot.bin out/u-boot-zwrt-g7615.uimg
+
+          # 只读探针版：100% 锁死 Flash 写操作，供 TTL 纯内存首测
+          if [ "${BUILD_PROBE}" = "true" ]; then
+            make O=out/build_g7615_probe zte_g7615_probe_defconfig
+            make O=out/build_g7615_probe -j$(nproc) u-boot.bin
+            out/build_g7615_probe/tools/mkimage -A arm64 -O u-boot -T standalone -C none \
+              -a 0x81000000 -e 0x81000000 -n "ZWRT-2026.10-g7615_probe" \
+              -d out/build_g7615_probe/u-boot.bin out/u-boot-zwrt-g7615_probe.uimg
+          fi
+          ls -lh out/*.uimg
+
+      - name: Build single-file ARM64 installer
+        working-directory: zwrt-uboot
+        run: |
+          # CI 无 OpenWrt musl 工具链，必须用 --cc 指定 apt 的 aarch64-linux-gnu-gcc
+          # 否则 build_installer.sh 会查找 aarch64-openwrt-linux-musl-gcc 并直接退出
+          STRIP=aarch64-linux-gnu-strip ./tools/zwrt_zte/build_installer.sh \
+            --board g7615 --soc zx279132 --cc aarch64-linux-gnu-gcc \
+            out/u-boot-zwrt-g7615.uimg \
+            out/zwrt-uboot-install-g7615
+          file out/zwrt-uboot-install-g7615
+
+      - name: Host regression test
+        working-directory: zwrt-uboot
+        env:
+          BUILD_PROBE: ${{ github.event_name != 'workflow_dispatch' || inputs.build_probe }}
+        run: |
+          python3 tools/zwrt_zte/test_zwrt_uboot_host.py out/u-boot-zwrt-g7615.uimg
+          if [ "${BUILD_PROBE}" = "true" ]; then
+            python3 tools/zwrt_zte/test_zwrt_uboot_host.py out/u-boot-zwrt-g7615_probe.uimg
+          fi
+
+      - name: Verify artifacts
+        working-directory: zwrt-uboot
+        run: |
+          for img in out/u-boot-zwrt-g7615.uimg out/u-boot-zwrt-g7615_probe.uimg; do
+            [ -f "$img" ] || continue
+            sz=$(stat -c %s "$img")
+            echo "$img: ${sz} B"
+            [ "$sz" -le 262144 ] || { echo "ERROR: .uimg 超过 256 KiB Slot 上限"; exit 1; }
+          done
+          test -x out/zwrt-uboot-install-g7615 || { echo "ERROR: 安装器缺失"; exit 1; }
+          file out/zwrt-uboot-install-g7615 | grep -q 'ELF.*ARM aarch64' || { echo "ERROR: 安装器不是 ARM64 ELF"; exit 1; }
+          echo "校验通过"
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p release
+          cp -v zwrt-uboot/out/u-boot-zwrt-*.uimg release/
+          cp -v zwrt-uboot/out/zwrt-uboot-install-g7615 release/
+          ls -lh release/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.uboot.outputs.tag }}
+          name: "ZWRT U-Boot G7615 ${{ steps.uboot.outputs.tag }}"
+          body: |
+            - Source: `fxfall/zwrt-uboot` (`${{ steps.uboot.outputs.sha }}`)
+            - Target: `ZTE ZXHN G7615` (`zte_g7615`, ZX279132, 3m 引导分区)
+            - 上游适配状态：🧪 编译与宿主仿真通过，待真机 TTL 内存首测反馈（非已实机验证机型）
+            - 产物：`u-boot-zwrt-g7615.uimg`（正式版）、`u-boot-zwrt-g7615_probe.uimg`（只读探针版）、`zwrt-uboot-install-g7615`（静态 ARM64 单文件安装器）
+            - **首次上机务必先 TTL 纯内存试跑（0 写入）**：`3.3V` 仅接 TX/RX/GND，`115200 8N1`；原厂 U-Boot 下 `tftpboot 0x89200000 u-boot-zwrt-g7615.uimg`（**严禁下载到 0x81000000，入口地址会自覆盖**），随后 `bootm start 0x89200000` → `bootm loados` → `dcache flush` → `icache flush` → `bootm go httpd`（无 `bootm go` 时用 `go 81000000 httpd`）
+            - 验收通过后再传安装器至 `/tmp`，先 `./zwrt-uboot-install-g7615 --check` 只读体检，确认无误后 `--flash`；在 ZWRT/OpenWrt 下需先加载 `kmod-mtd-rw` 解锁只读分区
+            - 紧急还原：原厂 U-Boot TTL 下读取 `ub_orig_bootcmd` 恢复
+          files: release/*
