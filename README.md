@@ -243,90 +243,303 @@ make defconfig
 
 ## 五、刷机步骤
 
-### 5.1 准备与安全检查
+# ZTE G7615 V1 (ZX279132) — ZWRT U-Boot 刷机教程（真机实测版）
 
-1. **串口硬件**：`3.3V` USB 转 TTL 模块（CH340 / CP2102 / FT232），仅接 `TX`、`RX`、`GND` 三根线，**严禁接 `VCC`、严禁 5V 电平**。
-2. **串口参数**：`115200 8N1`，硬件与软件流控均为 `None`（PuTTY / MobaXterm / minicom）。
-3. **网络**：电脑网线直连设备 LAN 口，静态 IP `192.168.1.100/24`；启动 TFTP 服务端（Windows 用 Tftpd64），放入 `*-initramfs.itb`，防火墙放行 **UDP 69**。
-4. **备份**：进系统后备份全部只读校准分区到电脑留存。
+> 适用范围：`fxfall/zwrt-uboot` 链式引导器路线，对应 Release `uboot-g7615-20261226-cb47a408`。
+> 本文基于 2026-12-26 真机完整流程汇总：TTL 排障 → 探针版/正式版纯内存试跑 → 安装器体检与落盘 → 冷启验收，全部步骤已实机通过。
+> 上游支持状态：G7615 V1 原为「🧪 编译与宿主仿真通过、待真机 TTL 内存首测」，本次真机已完成持久化落盘验证。
 
-### 5.2 阶段一：TTL + TFTP 内存引导（不写闪存）
+---
 
-上电时串口中断进入 U-Boot 命令行，执行：
+## 〇、先分清两套方案（严禁混用）
+
+本项目存在两条**互不兼容**的 U-Boot 路线，刷机命令、分区布局和后续固件升级路径均不同：
+
+| 维度 | 本教程：`zwrt-uboot` 链式引导器 | 另一条：Syzygy `M6.16-OPEN` |
+| :--- | :--- | :--- |
+| 引导分区 | 原厂 3 MiB `u-boot`，Stage-1/Stage-2 零改动，尾部双槽 | 替换为 Syzygy U-Boot 2025.01-m6.16 |
+| MTD 布局 | **不变**（沿用原厂 14 分区） | `prod-single-104`（12M FIT kernel + 104M rootfs + 125M rootfs_data） |
+| 持久化工具 | `zwrt-uboot-install-g7615 --flash` | Syzygy U-Boot 安装流程 |
+| 后续固件 | ZWRT U-Boot WebUI / 原厂启动链 | `sysupgrade.bin` 写入 `prod-single-104` |
+
+本教程只处理 `zwrt-uboot` 路线；若走 Syzygy 路线，请另见 `ZTE_G7615_ZWRT_编译与刷机指南.md`。
+
+---
+
+## 一、设备与产物核对
+
+### 1.1 真机环境（实测信息）
+
+| 项目 | 实测值 |
+| :--- | :--- |
+| 机型 / SoC | `vid=117-G7615` / `ZX279132@A53,1100MHZ` |
+| 原厂 Stage-1 / Stage-2 | `U-Boot 2016.01-rc3 (Nov 15 2023)`，`versioninfo=U-Boot V2.0.5P1N11`，含 `bootzpon` |
+| NAND | Micron SPI NAND `MT29F2G01ABAGDWB` 256 MiB（128 KiB 擦除块 / 2048 B 页 / 64 B OOB） |
+| DDR | 496 MiB（ZWRT U-Boot 下显示 480 MiB，16 MiB 为保留内存） |
+| 原厂 Env | `mtdpart=0x1, offset=0x280000, size=0x20000`（128 KiB），`Environment size: 676/131068` |
+| 原厂 `bootcmd` | `setenv bootargs ... vid=117 ...;bootm 0x88000240#conf@132SG;` |
+| 串口 | `115200 8N1`，`console=ttyAMA0,115200n8` |
+
+> `product_vid=117` 不在 ZWRT 文档的 CU `57` / CT `91,141` / CMCC `155` 列表内，但安装器已将该 Stage-1 识别为 `ZX279132 CU V2.0.5P1N11 [real-HW verified]`，且 Env 偏移与 3 MiB 布局一致。
+
+### 1.2 所需产物（统一来自 `uboot-g7615-20261226-cb47a408`）
+
+| 文件名 | 大小 | 用途 |
+| :--- | :--- | :--- |
+| `u-boot-zwrt-g7615_probe.uimg` | 228,376 B (`0x37c18`) | 只读探针版，100% 锁死 Flash 写操作，首测必跑 |
+| `u-boot-zwrt-g7615.uimg` | 246,096 B (`0x3c150`) | 正式版，TTL 内存试跑；安装器内嵌同一份 |
+| `zwrt-uboot-install-g7615` | 925,600 B | 静态 ARM64 单文件安装器，在路由器 Linux 内落盘 |
+
+下载：
+
+```sh
+BASE=https://github.com/77160860/G7615V1/releases/download/uboot-g7615-20261226-cb47a408
+curl -fsSLO "$BASE/u-boot-zwrt-g7615_probe.uimg"
+curl -fsSLO "$BASE/u-boot-zwrt-g7615.uimg"
+curl -fsSLO "$BASE/zwrt-uboot-install-g7615"
+```
+
+**不要混用不同 Release tag 的 `.uimg` 与安装器。**
+
+### 1.3 硬件与网络准备
+
+- `3.3V` USB-TTL，仅接 **`TX` / `RX` / `GND`**，严禁接 `VCC`、严禁 5V；串口 `115200 8N1`、**硬件与软件流控全部关闭**。
+- 电脑网线接路由器 LAN 口（实测接 LAN2 为 100M full-duplex），设静态 IP `192.168.1.100/24`，启动 TFTP 服务（如 tftpd64）并放行 UDP 69，把两个 `.uimg` 放进 TFTP 根目录。
+- 先开串口窗口再**彻底断电 5 秒后冷启动**，连续敲回车/空格打断 `bootdelay=1`。
+
+---
+
+## 二、原厂 U-Boot 留底与网络验证
+
+进入 `=>` 后先执行：
 
 ```text
+printenv
 setenv ipaddr 192.168.1.1
 setenv serverip 192.168.1.100
-setenv initrd_high 0x8f800000
-tftpboot 0x88000000 <实际文件名>-initramfs.itb
-bootm 0x88000000#conf@132SG
+ping 192.168.1.100
 ```
 
-- **此阶段切勿执行 `saveenv`**，也不要修改原厂 `mtdparts` / `bootcmd`。
-- 原厂 `bootzpon` 每次冷启动都会校验并恢复 `bootcmd`，直接改 `bootcmd` 无法持久化；但自定义宏变量（如 `owrt`）不会被清除。仅在确认内存版正常且需反复调试时，可保存：
+- **`printenv` 全文截图留底**，重点保存 `bootcmd`、`mtdparts`、`ethact`、`ethaddr`。
+- `ping` 返回 `host 192.168.1.100 is alive` 即网络可用；开机日志中的 `Net: No ethernet found.` 只是早期初始化打印，不代表 TFTP 不可用。
+- 本机原厂 U-Boot **没有 `tftpboot` 命令**，必须用 `tftp`（参数语法相同）；`help bootm` 确认支持 `start` / `loados` / `go` 子命令，且有 `dcache` / `icache`。
+
+---
+
+## 三、TTL 纯内存试跑（0 字节写 Flash，断电即恢复）
+
+### 3.1 探针版（必做第一步）
 
 ```text
-setenv owrt 'setenv ipaddr 192.168.1.1; setenv serverip 192.168.1.100; setenv initrd_high 0x8f800000; tftpboot 0x88000000 <实际文件名>-initramfs.itb; bootm 0x88000000#conf@132SG'
-saveenv
+tftp 0x89200000 u-boot-zwrt-g7615_probe.uimg
+bootm start 0x89200000
+bootm loados
+dcache flush
+icache flush
+go 81000000 httpd
 ```
 
-之后在 U-Boot 中执行 `run owrt` 即可一键引导；断电重启仍恢复原厂系统。
+**关键约束**：
 
-### 5.3 阶段二：进入系统后核对与备份
+1. **必须执行 `bootm loados`**：它把 `0x89200000+0x40` 起的载荷搬到入口 `0x81000000`。漏掉这一步会直接跳到无效内存，串口报 `enter do_sync exception...` 并挂死（不是硬件故障，断电即恢复）。可用 `md 81000000 4` 抽查非全零/全 FF 的指令字。
+2. **TFTP 地址必须是 `0x89200000`**，严禁 `0x81000000`（入口自覆盖）。
+3. 校验 `Bytes transferred = 228376 (37c18 hex)`、`Data Size: 228312 Bytes`、`Verifying Checksum ... OK`。
+4. 本机属原厂 V2.0.x，收尾用 `go 81000000 httpd`；若该路径无响应可试 `bootm go httpd`。
+5. 全程**不执行 `saveenv`**，不改 `bootcmd` / `mtdparts`。
+
+**实测验收输出**：
 
 ```text
+U-Boot 2026.10-gcb47a408433c (Dec 26 2026 - 07:06:23 +0000)
+DRAM:  480 MiB
+g7615 ZX279132 [PROBE-RO] (2026.10-gcb47a408433c, ..., EL3, mode=httpd-auto)
+SPI-NAND (PROBE-RO 100% WRITE-LOCKED [0x00000000..0x00000000), tail_bbt=yes-locked): MT29F2G01ABAGD (2c:24:2c, 256 MiB, timing=0x00000889)
+PSCI SRAM: VERIFIED (11984 B from dram 0x9ed34d70, zte-psci-v1, sha256=65c8da7396fb9f88...)
+Net:   eth0: ethernet@19000000
+zx_eth: lan1 Direct-SoC (RTL8221B@0x1 0x1cc849 XMAC1 hw=6)
+zx_eth: active ports mask=0x4 (lan1=down lan2=UP lan3=down lan4=down)
+g7615 ZX279132 [PROBE-RO] httpd [BACKGROUND] @ http://192.168.1.1:80 & http://failsafe.lan/
+Services: HTTP(:80 ON) | DHCP(:67 ON .100..107) | Telnet(:23 ON) | DNS(:53 ON) | UDP(:37541)
+G7615-PROBE>
+```
+
+电脑打开 `http://192.168.1.1` 或 `http://failsafe.lan/` 应能看到恢复界面。`lan1=down` 仅因网线插在 LAN2，2.5G 控制器 `RTL8221B` 已被正确识别。
+
+### 3.2 正式版（仍为 0 写入）
+
+断电重启回原厂 `=>`，仅把第一行换为正式版：
+
+```text
+tftp 0x89200000 u-boot-zwrt-g7615.uimg
+bootm start 0x89200000
+bootm loados
+dcache flush
+icache flush
+go 81000000 httpd
+```
+
+校验 `Bytes transferred = 246096 (3c150 hex)`、`Data Size: 246032 Bytes`；横幅应为 `g7615 ZX279132`（**不带 `[PROBE-RO]`**），WebUI 同样可访问。
+
+---
+
+## 四、安装器落盘
+
+### 4.1 上传安装器
+
+```sh
+curl -fsSLO https://github.com/77160860/G7615V1/releases/download/uboot-g7615-20261226-cb47a408/zwrt-uboot-install-g7615
+scp zwrt-uboot-install-g7615 root@192.168.1.1:/tmp/
+```
+
+若原厂系统未开 SSH，Telnet 登录后让路由器自行从电脑 TFTP 拉取（电脑 IP 需与路由可达，例如 `192.168.0.100`）：
+
+```sh
+cd /tmp && tftp -g -r zwrt-uboot-install-g7615 192.168.0.100
+chmod +x /tmp/zwrt-uboot-install-g7615
+ls -l /tmp/zwrt-uboot-install-g7615    # 必须为 925600 字节
+```
+
+> 若向 `192.168.1.100` 拉取报 `tftp: sendto: Permission denied`，多为源/目的 IP 或防火墙问题，改用可达的 TFTP 服务器地址即可。
+
+### 4.2 核对 MTD 与 DT compatible
+
+```sh
 cat /proc/mtd
 ```
 
-核对分区布局与本指南第二节一致，并将 `u-boot`、`others`、`parameter tags`、`wlan`、`wlan_ext`、`bootmeta`、`bbt_reserved` 等只读分区完整备份。默认登录：`http://192.168.1.1`，用户 `root`，默认密码为空；首次登录请立即设置管理密码与无线 WPA 加密。
+原厂分区表中 `mtd1: 00300000 00020000 "u-boot"` 即 3 MiB / 128 KiB 擦除块，与安装器自动探测条件匹配；`parameter tags`、`wlan`、`usercfg`、`preplugin` 等只读校准区不会被安装器触碰。
 
-### 5.4 阶段三：持久化刷入闪存
+原厂内核 `/proc/device-tree/compatible` 为 SoC 级 `zte,132s`，而安装器编译时的板级目标是 `zte,g7615`，因此**必须加 `--force-board`** 仅跳过这一项检查（不是刷错机型；已在探针/正式版横幅、`vid=117-G7615`、Stage-1 `132s`、3 MiB `u-boot` 多处交叉确认）。其余 6 重门禁照常执行。
 
-**前置条件**：设备必须已刷入现代 **Syzygy `M6.16-OPEN` / `M6.17-OPEN` U-Boot**（`prod-single-104` 布局）。`platform.sh` 的 `zte_dual_ubi_check_bootloader` 会读取 `u-boot` MTD 前 `0x280000` 字节；若检出 `U-Boot 2016.01` 且未检出 `U-Boot 202[4-9].*` 或 `M6.[0-9]*-OPEN`，将拒绝 Syzygy UBI `sysupgrade.bin` 写入。
+### 4.3 只读体检（0 写入）
 
-> ZWRT 仓库文档**未提供 Syzygy U-Boot 本身的具体写入命令**（该引导器由 Syzygy 项目维护），请按 Syzygy 项目对应机型的官方说明完成 U-Boot 安装后再继续；本步骤不可跳过或凭猜测执行。
-
-确认引导器后，在内存版系统中执行：
-
-```bash
-sysupgrade -n /tmp/<实际文件名>-squashfs-sysupgrade.bin
+```sh
+/tmp/zwrt-uboot-install-g7615 --check --force-board
 ```
 
-`-n` 表示不保留旧配置。等待自动重启，首次冷启动完成后再次核对分区与 Wi-Fi / PON / USB 状态。
+**实测通过输出（可作参照）**：
 
-### 5.5 后续 OTA 升级
+```text
+WARNING: Running board DT compatible 'zte,132s' != installer target 'zte,g7615'!
+=== ZWRT Single-Binary U-Boot Installer (g7615 / zx279132) ===
+Target MTD : /dev/mtd1 (name='u-boot', size=3072 KiB, erase=128 KiB, page=2048 B, rw=YES, bad_blks=0)
+Layout     : 3m (Slot A=0x1c0000, Slot B=0x220000, Env=0x280000[128 KiB], CfgPool=0x2a0000[384 KiB])
+Stock Boot : S1='132s'(73728 B, k1024=1), S2='132s'@0x020000..0x1c0000 (headroom=0 KiB), go_cmd=1, bootzpon=1
+Stock Env  : CRC32=0x33bf42f9 (21 vars), jump='go 81000000 wps', slots=virgin-0xff, cfg_pool=empty-0xff
+Payload    : 'ZWRT-2026.10-g7615' (246096 B, headroom=16048 B, ip=192.168.1.1, hcrc=0x5ed0eb94 dcrc=0xa54d7daa)
+Cur SHA256 : 552d7c9579535124d8120684d95954ca7258cf4fa2d2c34ea8f82277d0a931da
+Bootzpon   : VERIFIED 22B dispatch hook (stock-ready) | S1=ZX279132 CU V2.0.5P1N11 [real-HW verified] (k1024@0x11300, BTL#=UNLOCKED, s2_hdr=K=0x80-MATCH)
+str@0x069270(blk 0x060000), cmd@0x08c018+rela@0x093898(blk 0x080000), VA 0x88048a70->0x88048a80 (Blk0 & sig-tail<0x40800 untouched)
+[CHECK PASS] Audit succeeded cleanly (read-only mode, 0 bytes written).
+Ready to install (auto 22B bootzpon hook + env o/ub_a/ub_b/bootdelay=3): run `/tmp/zwrt-uboot-install-g7615 --flash --reboot`.
+```
 
-配置中已启用 `CONFIG_PACKAGE_luci-app-fwupdate=y`。在 LuCI 固件升级插件中将目标仓库设为自己的 `<用户名>/<仓库名>`，后续 Actions 发布新 Release 后可在网页端检测并一键升级。注意 `kmod` 与当次内核 `vermagic` 强绑定，升级后如需额外内核模块，请勾选 `all_kmods` 自建软件源。
+除首行 `WARNING` 外，出现任何 `FAIL-CLOSED` 或 `WARNING ... hook proof failed` 均须立即停止，不可用 `--force-bootzpon` 强推。
+
+### 4.4 正式写入
+
+```sh
+/tmp/zwrt-uboot-install-g7615 --flash --force-board
+```
+
+`--force-board` 每次调用都要带。建议**不加 `--reboot`**，以便先拉回备份。完整流程 4 段：
+
+1. `[1/4] Writing & verifying full boot backup -> /tmp/zwrt-boot-backup-g7615-<时间戳>.bin`，`[OK] Backup verified (3072 KiB, sha256=...)`；
+2. `[2/4] Programming in power-fail-safe order (Slot B -> Slot A -> Env -> S2 Str -> S2 Ptr)`，每块擦写后读回比对；
+3. `[3/4] Full-partition read-back verification` → `[OK] 100% byte-for-byte verified (3072 KiB, ...)`；
+4. `[4/4] DONE! ZWRT U-Boot + 22B bootzpon hook + env (ub_a/ub_b/o/bootdelay=3) installed!`。
+
+写入期间严禁断电；写栅栏保证 `[0x000000 .. 0x1c0000)` 及 Block 0、签名尾 `<0x40800` 不被修改。
+
+### 4.5 拉回备份并重启
+
+```sh
+scp root@192.168.1.1:'/tmp/zwrt-boot-backup-*.bin' ./
+```
+
+确认本地备份正好 **3,145,728 B（3 MiB）** 后重启：
+
+```sh
+sync && reboot
+```
 
 ---
 
-## 六、安全红线与排障
+## 五、刷后验收与日常使用
 
-### 六条红线
+1. **冷启链路**：原厂一阶段 → `U-Boot 2026.10-gcb47a408` 链式引导 → 原有 Linux 正常启动。
+2. **进入 WebUI 恢复模式**（任选其一）：
+   - 开机 5 秒 LOS 红灯规律闪烁窗口内轻按机身任意恢复键（看到 80ms 急闪即松手）；
+   - 5 秒窗口内插着网线时向 UDP `:37541` 发拦截包，免按键；
+   - TTL 串口在 5 秒窗口内按回车/空格，或进入 CLI 后执行 `httpd`；
+   - 浏览器访问 `http://192.168.1.1` 或 `http://failsafe.lan/`，内置 HTTP + DHCP + DNS + Telnet。
+3. **双槽自更新验证**：在二段 CLI 执行 `zwrtip 192.168.0.1` 或在 WebUI 执行双槽 `B+A` 自更新，确认落盘正常。
 
-1. 严禁 5V 电平、严禁接 `VCC` 电源脚；只接 `TX/RX/GND`。
-2. 串口统一 `115200 8N1`、流控 `None`。
-3. 严禁擦写 `u-boot`、`others`、`parameter tags`、`wlan`、`wlan_ext`、`bootmeta`、`bbt_reserved`。CU/CMCC 的 `paramtag`+BOSA 光校准在 `parameter tags`、MT7916 校准在 `wlan`；CT（`vid=91,141`）的 `paramtag`+BOSA 光校准在 `wlan`（`bob_GN28L95_gpon.bin` 位于 `0x008c0208`）、MT7916 校准在 `wlan_ext`，以上均不可擦。
-4. 首次上机先跑 `initramfs.itb` 内存版、备份校准分区，再考虑写闪存。
-5. 切勿跨机型照搬擦写命令或混用 `initramfs.itb`（ZX279132 强制 64-bit FIT `#conf@132SG`，混用会触发 `do_sync exception` 崩溃）。
-6. 原厂 U-Boot 下不得强刷 `sysupgrade.bin`，须先装 Syzygy U-Boot。
+---
 
-### 常见排障
+## 六、回退与救砖
+
+原厂 Stage-1/Stage-2 一字节未改，安装器已把原厂 `bootcmd` 备份至 Env 变量 `ub_orig_bootcmd`，因此可无损还原。
+
+**方法 A（推荐）：单次绕过二段直启原系统，再卸载**
+
+在原厂一阶段 U-Boot 倒计时第一时间打断：
+
+```text
+printenv ub_orig_bootcmd
+printenv bootcmd
+run ub_orig_bootcmd
+```
+
+进入原厂 Linux 后：
+
+```sh
+/tmp/zwrt-uboot-install-g7615 --uninstall --force-board
+# 或按刷机前留底的 3 MiB 备份精确回滚
+/tmp/zwrt-uboot-install-g7615 --rollback /tmp/zwrt-boot-backup-*.bin --force-board
+```
+
+**方法 B：原厂串口永久还原 Env**（二段与系统均进不去时）
+
+```text
+setenv bootcmd "${ub_orig_bootcmd}"
+printenv bootcmd
+saveenv
+reset
+```
+
+务必保留双引号，防止含分号的命令被截断执行；`printenv bootcmd` 核对与原厂一致后再 `saveenv`。
+
+**方法 C：TFTP 还原原厂 Env 扇区**（兜底）
+
+3m 布局下将备份中的 Env 区间 `0x280000`、长度 `0x20000` 擦写还原（对应内存 `0x89480000` 起，具体地址按 `tftpboot` 载入基址换算）。
+
+---
+
+## 七、常见问题速查
 
 | 现象 | 原因与处理 |
 | :--- | :--- |
-| TFTP 一直显示 `T T T` 超时 | 电脑防火墙未放行 UDP 69，或 IP / 网线直连口不对；确认 `192.168.1.100/24` 与 `serverip` |
-| `bootm` 后 `do_sync exception` | 镜像不是 64-bit FIT 或漏写 `#conf@132SG`；改用本机型 `*-initramfs.itb` |
-| 修改 `bootcmd` 后重启失效 | 原厂 `bootzpon` 自愈覆回；改用自定义宏 `owrt`，不要改 `bootcmd` |
-| `sysupgrade` 被拒绝 | `zte_dual_ubi_check_bootloader` 在 `u-boot` MTD 检测到原厂 `U-Boot 2016.01` 且无 Syzygy 标记；须先安装 Syzygy `M6.16-OPEN` / `M6.17-OPEN` U-Boot |
-| 光口无法注册 | 校准分区被擦写；从备份恢复对应分区，无法自行恢复需返厂/编程器重写 |
+| TTL 完全无输出 | 依次查：USB-TTL `TX-RX` 短接回显 → 关闭流控 → 先开串口再断电冷启动 → 保持 GND 不动对调 TX/RX → 万用表测 4 触点电压定位 TX（约 1.8V 抖动） |
+| `Unknown command 'tftpboot'` | 原厂 U-Boot 2016.01 无此命令，改用 `tftp` |
+| `enter do_sync exception...` | 漏执行 `bootm loados`，载荷未搬到 `0x81000000`；断电重来并补齐该步 |
+| `tftp: sendto: Permission denied` | 路由器 Linux 到 TFTP 服务器的 IP/防火墙不通；换可达服务器地址（如 `192.168.0.100`） |
+| `DT compatible 'zte,132s' != 'zte,g7615'` | 原厂 DT 仅含 SoC 级 compatible；加 `--force-board` 后核对其余门禁 |
+| 开机 `Net: No ethernet found.` | 仅为早期初始化打印，`ping` 通即可正常 TFTP |
+| `DRAM: 480 MiB` | 比原厂 496 MiB 少 16 MiB，为 ZWRT/PSCI 保留内存，属正常 |
 
 ---
 
-## 七、参考来源
+## 八、参数速查与红线
 
-- [fxfall/ZWRT Issue #269](https://github.com/fxfall/ZWRT/issues/269)：自动化编译、ccache、插件与 kmod 源教程（文中内核版本 `7.3.8` 为当时版本，当前 `next` 分支已为 `7.3.10`）
-- `fxfall/ZWRT@next`：`README.md`、`docs/flashing/README.md`、`docs/flashing/ttl-flash-g7615.md`、`docs/build-and-packages/build-guide.md`
-- 源码权威定义：`target/linux/zte/zx279133/target.mk`、`target/linux/zte/image/pon-onus.mk`（`Device/zte_g7615`）、`target/linux/zte/image/Config.in`、`target/linux/zte/files/arch/arm64/boot/dts/zte/zx279132-zte-g7615.dts`（分区表）、`target/linux/zte/base-files/lib/upgrade/platform.sh`（升级检测）、`include/version.mk`（镜像前缀）
+| 参数 | 用途 |
+| :--- | :--- |
+| `--check` | 默认只读体检，0 写入 |
+| `--flash [--ip 192.168.x.1] [--reboot]` | 备份 + 断电安全写序 + 逐字节校验；自定义恢复 IP、校验后重启 |
+| `--uninstall` | 擦除双槽并还原原厂 `bootcmd` / `bootzpon` |
+| `--rollback <backup.bin>` | 从 3 MiB 备份恢复 Slot A/B 与 Env |
+| `--export-uimg <out>` | 从安装器抽出内嵌 `.uimg`（只读 MTD 亦可用） |
+| `--mtd /dev/mtdX` | 自动探测失败时手动指定引导分区 |
+| `--force-board` | 仅跳过 DT compatible 检查，用于原厂内核 |
 
-> 状态说明：`zte_g7615` 当前为 **🔵 测试中**，并非「🟢 已验证」；上新闪存前请充分完成内存版测试与分区备份。
+**五条红线**：① 仅在路由器 Linux 用户态运行安装器，不能在 U-Boot CLI 下运行；② 写入期间严禁断电；③ 重启前必须拉回 3 MiB 备份；④ 任何 `FAIL-CLOSED` 立即停止，不盲目 `--force-board` / `--force-bootzpon`（本教程仅在确认 `zte,132s` 原厂 DT 后放行 compatible 一项）；⑤ 本路线与 Syzygy `M6.16-OPEN` / `prod-single-104` 不可混用。
