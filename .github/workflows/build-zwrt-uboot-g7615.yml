@@ -1,6 +1,13 @@
 name: Build ZWRT U-Boot (ZTE G7615 / ZX279132)
 
+#CI计划
 on:
+  #自动编译：当Auto-Clean运行完成后
+  workflow_run:
+    workflows: ["Auto-Clean"]
+    types:
+      - completed
+      
   workflow_dispatch:
     inputs:
       build_probe:
