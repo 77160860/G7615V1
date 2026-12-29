@@ -257,6 +257,18 @@ jobs:
           fi
           cd zwrt
           make defconfig
+          if ! grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config; then
+            echo "=== [诊断] luci-app-store 未被 defconfig 识别 ==="
+            grep -n 'PACKAGE_luci-app-store' tmp/.config-package.in || true
+            cat logs/package/feeds/istore/luci-app-store/dump.txt 2>/dev/null || true
+            echo "=== [兜底] 将 istore 包复制为 package/custom 实目录后重试 ==="
+            for p in luci-app-store luci-lib-taskd luci-lib-xterm taskd; do
+              rm -rf "package/feeds/istore/$p" "package/custom/$p"
+              cp -a "feeds/istore/luci/$p" "package/custom/$p"
+            done
+            make defconfig
+            grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config || { echo "兜底后仍无法识别 luci-app-store"; exit 1; }
+          fi
 
       - name: Verify custom packages
         working-directory: zwrt
@@ -264,7 +276,7 @@ jobs:
           test -f package/custom/luci-app-sing/Makefile || { echo "缺少 luci-app-sing 源码"; exit 1; }
           test -f package/custom/sing-box/Makefile || { echo "缺少自定义 sing-box 核心包"; exit 1; }
           test ! -e package/feeds/packages/sing-box || { echo "内置 sing-box 软链未移除，将产生包定义冲突"; exit 1; }
-          test -f package/feeds/istore/luci-app-store/Makefile || { echo "缺少 iStore 源码"; exit 1; }
+          test -f package/feeds/istore/luci-app-store/Makefile || test -f package/custom/luci-app-store/Makefile || { echo "缺少 iStore 源码"; exit 1; }
           grep -q '^CONFIG_PACKAGE_luci-app-sing=y$' .config || { echo "make defconfig 未识别 luci-app-sing"; exit 1; }
           grep -q '^CONFIG_PACKAGE_sing-box=y$' .config || { echo "make defconfig 未选中 sing-box 核心"; exit 1; }
           grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config || { echo "make defconfig 未识别 luci-app-store"; exit 1; }
