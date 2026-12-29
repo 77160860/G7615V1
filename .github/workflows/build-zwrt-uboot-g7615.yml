@@ -133,7 +133,6 @@ jobs:
           body: |
             - Source: `fxfall/zwrt-uboot` (`${{ steps.uboot.outputs.sha }}`)
             - Target: `ZTE ZXHN G7615` (`zte_g7615`, ZX279132, 3m 引导分区)
-            - 上游适配状态：🧪 编译与宿主仿真通过，待真机 TTL 内存首测反馈（非已实机验证机型）
             - 产物：`u-boot-zwrt-g7615.uimg`（正式版）、`u-boot-zwrt-g7615_probe.uimg`（只读探针版）、`zwrt-uboot-install-g7615`（静态 ARM64 单文件安装器）
             - **首次上机务必先 TTL 纯内存试跑（0 写入）**：`3.3V` 仅接 TX/RX/GND，`115200 8N1`；原厂 U-Boot 下 `tftpboot 0x89200000 u-boot-zwrt-g7615.uimg`（**严禁下载到 0x81000000，入口地址会自覆盖**），随后 `bootm start 0x89200000` → `bootm loados` → `dcache flush` → `icache flush` → `bootm go httpd`（无 `bootm go` 时用 `go 81000000 httpd`）
             - 验收通过后再传安装器至 `/tmp`，先 `./zwrt-uboot-install-g7615 --check` 只读体检，确认无误后 `--flash`；在 ZWRT/OpenWrt 下需先加载 `kmod-mtd-rw` 解锁只读分区
