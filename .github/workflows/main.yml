@@ -178,5 +178,5 @@ jobs:
             - Source: `fxfall/ZWRT@next` (`${{ steps.zwrt.outputs.sha }}`)
             - Config: `${{ inputs.config_file || 'configs/zte_g7615.config' }}`
             - Target: `zte/zx279133` · `zte_g7615` (ZX279132)
-            - Plugins: `luci-app-sing` + custom `sing-box` 1.15.0-b6 (ARM64 precompiled) + `luci-theme-glass`; WireGuard removed
+            - Plugins: `luci-app-sing` + `luci-theme-glass`
           files: release/*
