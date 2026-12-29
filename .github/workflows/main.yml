@@ -16,8 +16,9 @@ on:
         type: boolean
         default: false
   # 如需每周自动同步 fxfall/ZWRT 最新代码并发布，取消下面两行注释：
-  # schedule:
-  #   - cron: "0 20 * * 0"
+  schedule:
+    - cron: '6 6 * * *'
+      timezone: "Asia/Shanghai"
 
 permissions:
   contents: write
