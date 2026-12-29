@@ -104,12 +104,141 @@ jobs:
             package/custom/sing-box/Makefile
           sed -i -e '/select PACKAGE_kmod-wireguard$/d' -e '/select PACKAGE_wireguard-tools$/d' -e '/select PACKAGE_luci-proto-wireguard if PACKAGE_luci-mod-admin-full$/d' target/linux/zte/image/Config.in
           git clone --depth=1 -b main https://github.com/77160860/luci-theme-glass.git package/custom/luci-theme-glass
-          
+          # 4) 固件版本描述：ZWRT r<编译年份>-<源码 commit>（去掉 25.12-SNAPSHOT 与 r0）
+          sed -i "s|^DISTRIB_DESCRIPTION=.*|DISTRIB_DESCRIPTION='ZWRT r$(date +%Y)-$(git rev-parse --short HEAD)'|" package/base-files/files/etc/openwrt_release
+
       - name: Update & install feeds
         working-directory: zwrt
         run: |
+          # 5) iStore 应用商店 feed（含 luci-app-store / luci-lib-taskd / luci-lib-xterm / taskd）
+          echo 'src-git istore https://github.com/linkease/istore;main' >> feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          # 6) 精简 LuCI 系统概览：移除主机名、目标平台、存储区块，固件版本去掉 LuCI 分支后缀
+          sed -i -e "/_('Hostname'),/d" -e "/_('Target Platform'),/d" -e "s/\[firmware, luciversion\.branch\]\.filter(Boolean)\.join(' \/ ')/firmware/" feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/10_system.js && rm -f feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/25_storage.js
+          # 7) CPU 使用率拆分 USR/SYS，NPU 会话拆分 tcp/udp
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('feeds/luci/modules/luci-base/root/usr/share/rpcd/ucode/luci')
+          s = p.read_text(encoding='utf-8')
+          old_stat = "\t\tidle: idle + iowait,\n\t\ttotal: user + nice + sys + idle + iowait + irq + softirq + steal"
+          new_stat = "\t\tusr: user + nice,\n\t\tsys: sys + irq + softirq + steal,\n" + old_stat
+          assert old_stat in s, 'read_cpu_stat 结构不匹配'
+          s = s.replace(old_stat, new_stat, 1)
+          old_pct_start = 'let _cpu_usage_last = null;'
+          new_pct_start = """let _cpu_usage_last = null;
+
+          function cpu_pct(delta, total) {
+          \tif (total <= 0)
+          \t\treturn '0%';
+          \tlet pct = int((delta * 100 + int(total / 2)) / total);
+          \tif (pct < 0) pct = 0;
+          \tif (pct > 100) pct = 100;
+          \treturn `${pct}%`;
+          }"""
+          assert old_pct_start in s, 'cpu_pct 注入点不匹配'
+          s = s.replace(old_pct_start, new_pct_start, 1)
+          start = s.index('\tgetCPUUsage: {')
+          end = s.index('\tgetTempInfo: {', start)
+          s = s[:start] + """\tgetCPUUsage: {
+          \t\tcall: function() {
+          \t\t\tconst cur = read_cpu_stat();
+          \t\t\tif (cur) {
+          \t\t\t\tif (_cpu_stat_prev) {
+          \t\t\t\t\tconst dt = cur.total - _cpu_stat_prev.total;
+          \t\t\t\t\tconst di = cur.idle - _cpu_stat_prev.idle;
+          \t\t\t\t\tif (dt > 0) {
+          \t\t\t\t\t\tconst du = cur.usr - _cpu_stat_prev.usr;
+          \t\t\t\t\t\tconst ds = cur.sys - _cpu_stat_prev.sys;
+          \t\t\t\t\t\t_cpu_stat_prev = cur;
+          \t\t\t\t\t\t_cpu_usage_last = cpu_pct(dt - di, dt);
+          \t\t\t\t\t\treturn { cpuusage: _cpu_usage_last, usr: cpu_pct(du, dt), sys: cpu_pct(ds, dt) };
+          \t\t\t\t\t}
+          \t\t\t\t\tif (_cpu_usage_last != null)
+          \t\t\t\t\t\treturn { cpuusage: _cpu_usage_last, usr: '?', sys: '?' };
+          \t\t\t\t}
+          \t\t\t\t_cpu_stat_prev = cur;
+          \t\t\t\tif (cur.total > 0) {
+          \t\t\t\t\t_cpu_usage_last = cpu_pct(cur.total - cur.idle, cur.total);
+          \t\t\t\t\treturn { cpuusage: _cpu_usage_last, usr: cpu_pct(cur.usr, cur.total), sys: cpu_pct(cur.sys, cur.total) };
+          \t\t\t\t}
+          \t\t\t}
+          \t\t\treturn { cpuusage: '?' };
+          \t\t}
+          \t},
+
+          """ + s[end:]
+          old_flow = """\t\t\tlet hw = 0, sw = 0;
+          \t\t\tfor (let line = fd.read('line'); length(line); line = fd.read('line')) {
+          \t\t\t\tif (index(line, '[HW_OFFLOAD]') >= 0)
+          \t\t\t\t\thw++;
+          \t\t\t\telse if (index(line, '[OFFLOAD]') >= 0)
+          \t\t\t\t\tsw++;
+          \t\t\t}
+          \t\t\tfd.close();
+
+          \t\t\treturn { hw: hw, sw: sw, label: zx_flow_label };"""
+          new_flow = """\t\t\tlet hw = 0, sw = 0, tcp = 0, udp = 0;
+          \t\t\tfor (let line = fd.read('line'); length(line); line = fd.read('line')) {
+          \t\t\t\tlet is_hw = index(line, '[HW_OFFLOAD]') >= 0;
+          \t\t\t\tif (is_hw) {
+          \t\t\t\t\thw++;
+          \t\t\t\t\tlet parts = split(trim(line), /[ \\t]+/);
+          \t\t\t\t\tif (parts[0] == 'tcp') tcp++;
+          \t\t\t\t\telse if (parts[0] == 'udp') udp++;
+          \t\t\t\t}
+          \t\t\t\telse if (index(line, '[OFFLOAD]') >= 0)
+          \t\t\t\t\tsw++;
+          \t\t\t}
+          \t\t\tfd.close();
+
+          \t\t\treturn { hw: hw, sw: sw, tcp: tcp, udp: udp, label: zx_flow_label };"""
+          assert old_flow in s, 'getFlowOffloadSummary 结构不匹配'
+          s = s.replace(old_flow, new_flow, 1)
+          p.write_text(s, encoding='utf-8')
+          q = Path('feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/10_system.js')
+          t = q.read_text(encoding='utf-8')
+          old_zx = """function zxFlowSummary(counts) {
+          \tif (!counts || (counts.hw == null && counts.sw == null))
+          \t\treturn '';
+          \tvar label = counts.label || 'NPU';
+          \treturn ', ' + label + ': ' + (counts.hw || 0) + ', Flow: ' + (counts.sw || 0);
+          }"""
+          new_zx = """function zxFlowSummary(counts) {
+          \tif (!counts || (counts.hw == null && counts.sw == null))
+          \t\treturn '';
+          \tvar label = counts.label || 'NPU';
+          \tvar detail = (counts.tcp != null && counts.udp != null) ?
+          \t\t' (tcp: ' + counts.tcp + ' udp: ' + counts.udp + ')' : '';
+          \treturn ', ' + label + ': ' + (counts.hw || 0) + detail;
+          }"""
+          assert old_zx in t, 'zxFlowSummary 结构不匹配'
+          t = t.replace(old_zx, new_zx, 1)
+          old_load = """\t\t\tL.resolveDefault(readZXFlows(), {}).then(function(res) {
+          \t\t\t\tif (res && (res.hw != null || res.sw != null))
+          \t\t\t\t\treturn res;
+          \t\t\t\treturn L.resolveDefault(readFlowSummary(), {});
+          \t\t\t})"""
+          new_load = """\t\t\tL.resolveDefault(readZXFlows(), {}).then(function(res) {
+          \t\t\t\treturn L.resolveDefault(readFlowSummary(), {}).then(function(flow) {
+          \t\t\t\t\treturn {
+          \t\t\t\t\t\thw: res.hw ?? flow.hw,
+          \t\t\t\t\t\tsw: res.sw ?? flow.sw,
+          \t\t\t\t\t\tlabel: flow.label || res.label || 'NPU',
+          \t\t\t\t\t\ttcp: flow.tcp,
+          \t\t\t\t\t\tudp: flow.udp
+          \t\t\t\t\t};
+          \t\t\t\t});
+          \t\t\t})"""
+          assert old_load in t, 'flowdata load 结构不匹配'
+          t = t.replace(old_load, new_load, 1)
+          old_cpu_line = "\t\t\t_('CPU usage (%)'),    (cpuusage.cpuusage != null ? cpuusage.cpuusage : '?') + zxFlowSummary(flowdata)"
+          new_cpu_line = "\t\t\t_('CPU usage (%)'),    (cpuusage.usr != null ? 'USR: ' + cpuusage.usr + ' SYS: ' + cpuusage.sys : (cpuusage.cpuusage != null ? cpuusage.cpuusage : '?')) + zxFlowSummary(flowdata)"
+          assert old_cpu_line in t, 'CPU usage 行不匹配'
+          t = t.replace(old_cpu_line, new_cpu_line, 1)
+          q.write_text(t, encoding='utf-8')
+          print('LuCI 概览 CPU/NPU 详细统计补丁已应用')
+          PY
           # 3) 移除 packages feed 的 sing-box 1.12.25 源码编译版，避免与自定义核心重复定义
           rm -rf package/feeds/packages/sing-box
 
@@ -129,15 +258,23 @@ jobs:
           cd zwrt
           make defconfig
 
-      - name: Verify sing-box core override
+      - name: Verify custom packages
         working-directory: zwrt
         run: |
           test -f package/custom/luci-app-sing/Makefile || { echo "缺少 luci-app-sing 源码"; exit 1; }
           test -f package/custom/sing-box/Makefile || { echo "缺少自定义 sing-box 核心包"; exit 1; }
           test ! -e package/feeds/packages/sing-box || { echo "内置 sing-box 软链未移除，将产生包定义冲突"; exit 1; }
+          test -f package/feeds/istore/luci-app-store/Makefile || { echo "缺少 iStore 源码"; exit 1; }
           grep -q '^CONFIG_PACKAGE_luci-app-sing=y$' .config || { echo "make defconfig 未识别 luci-app-sing"; exit 1; }
           grep -q '^CONFIG_PACKAGE_sing-box=y$' .config || { echo "make defconfig 未选中 sing-box 核心"; exit 1; }
-          echo "校验通过：luci-app-sing + 自定义 sing-box 核心已生效"
+          grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config || { echo "make defconfig 未识别 luci-app-store"; exit 1; }
+          grep -q "^DISTRIB_DESCRIPTION='ZWRT r$(date +%Y)-" package/base-files/files/etc/openwrt_release || { echo "固件版本描述未生效"; exit 1; }
+          ! grep -q "_('Hostname')," feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/10_system.js || { echo "LuCI 系统概览精简未生效"; exit 1; }
+          test ! -e feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/25_storage.js || { echo "LuCI 概览存储区块未移除"; exit 1; }
+          grep -q 'usr: user + nice' feeds/luci/modules/luci-base/root/usr/share/rpcd/ucode/luci || { echo "USR/SYS CPU 统计未生效"; exit 1; }
+          grep -q 'tcp: tcp, udp: udp' feeds/luci/modules/luci-base/root/usr/share/rpcd/ucode/luci || { echo "NPU 协议拆分未生效"; exit 1; }
+          grep -q "USR: ' + cpuusage.usr" feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/10_system.js || { echo "概览 USR/SYS 显示未生效"; exit 1; }
+          echo "校验通过：luci-app-sing + 自定义 sing-box 核心 + iStore + LuCI 概览定制已生效"
 
       - name: Download sources
         working-directory: zwrt
@@ -181,5 +318,5 @@ jobs:
             - Source: `fxfall/ZWRT@next` (`${{ steps.zwrt.outputs.sha }}`)
             - Config: `${{ inputs.config_file || 'configs/zte_g7615.config' }}`
             - Target: `zte/zx279133` · `zte_g7615` (ZX279132)
-            - Plugins: `luci-app-sing` + `luci-theme-glass`
+            - Plugins: `luci-app-sing` + `luci-theme-glass` + `luci-app-store` (iStore)
           files: release/*
