@@ -1,4 +1,4 @@
-name: Build ZWRT U-Boot (ZTE G7615 / ZX279132)
+name: Build ZWRT U-Boot (ZTE G7615)
 
 #CI计划
 on:
