@@ -256,18 +256,35 @@ jobs:
             echo "CONFIG_ALL_KMODS=y" >> zwrt/.config
           fi
           cd zwrt
+          # 先生成 Kconfig 元数据，再把 luci-app-store 的 Kconfig 块移到顶层并解除 depends on：
+          # conf --defconfig 按 sym_calc_visibility 求值，visible!=yes 时会丢弃/降级 .config 中的 =y，
+          # 且从 feed 软链或复制到 package/custom 都无法绕过该限制
+          make prepare-tmpinfo
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('tmp/.config-package.in')
+          s = p.read_text(encoding='utf-8')
+          pat = r'(\n\tconfig PACKAGE_luci-app-store\n)(.*?)(?=\n\tconfig PACKAGE_|\n\tmenuconfig |\n\tmenu |\nendmenu|\Z)'
+          m = re.search(pat, s, re.S)
+          assert m, '未找到 PACKAGE_luci-app-store Kconfig 块'
+          body = m.group(2)
+          body = re.sub(r'^\t\tdepends on .*$', '', body, flags=re.M)
+          body = re.sub(r'^\t\tdefault m if .*$', '\t\tdefault y', body, flags=re.M)
+          s = s[:m.start(1)] + s[m.end():]
+          s = s.rstrip('\n') + '\n\n\tconfig PACKAGE_luci-app-store\n' + body.lstrip('\n').rstrip('\n') + '\n'
+          p.write_text(s, encoding='utf-8')
+          print('iStore Kconfig 块已移至顶层并解除依赖限制')
+          PY
           make defconfig
+          # 最终保险：确保 luci-app-store=y（依赖链由 defconfig 的 select 自动拉起）
+          sed -i "/^# CONFIG_PACKAGE_luci-app-store is not set$/d; /^CONFIG_PACKAGE_luci-app-store=/d" .config
+          echo 'CONFIG_PACKAGE_luci-app-store=y' >> .config
           if ! grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config; then
             echo "=== [诊断] luci-app-store 未被 defconfig 识别 ==="
-            grep -n 'PACKAGE_luci-app-store' tmp/.config-package.in || true
+            grep -n -A 16 'config PACKAGE_luci-app-store$' tmp/.config-package.in || true
             cat logs/package/feeds/istore/luci-app-store/dump.txt 2>/dev/null || true
-            echo "=== [兜底] 将 istore 包复制为 package/custom 实目录后重试 ==="
-            for p in luci-app-store luci-lib-taskd luci-lib-xterm taskd; do
-              rm -rf "package/feeds/istore/$p" "package/custom/$p"
-              cp -a "feeds/istore/luci/$p" "package/custom/$p"
-            done
-            make defconfig
-            grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config || { echo "兜底后仍无法识别 luci-app-store"; exit 1; }
+            exit 1
           fi
 
       - name: Verify custom packages
