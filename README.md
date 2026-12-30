@@ -1,4 +1,5 @@
 # ZTE ZXHN G7615（ZX279132 / `zte_g7615`）ZWRT 编译与刷机指南
+<img width="1834" height="1869" alt="image" src="https://github.com/user-attachments/assets/4dcb7eff-b208-4057-9556-5ef6f0563897" />
 
 > 适用源码：`fxfall/ZWRT@next`（ImmortalWrt `openwrt-25.12`，Linux `7.3.10`）  
 > 教程依据：[Issue #269 自动编译教程](https://github.com/fxfall/ZWRT/issues/269)、仓库 `docs/flashing/ttl-flash-g7615.md`、`docs/flashing/README.md`、`docs/build-and-packages/build-guide.md`  
@@ -9,9 +10,8 @@
 ## 一、关键结论（先看这里）
 
 1. **机型 Profile 为 `zte_g7615`，但 Subtarget 必须写 `zx279133`**。ZX279132（四核 A53）与 ZX279133（双核 A53）共用 `target/linux/zte/zx279133` 子目标，不存在 `CONFIG_TARGET_zte_zx279132`。
-2. **该机型适配状态为 🔵 测试中**，采用 **Syzygy `prod-single-104` 双 UBI** 持久化方案；`sysupgrade.bin` 与 `initramfs.itb` 均会生成。
 3. **首次上机必须先跑内存版，不可直接写闪存**。设备若仍为原厂 `U-Boot 2016.01-rc3`，`platform.sh` 会检查 `u-boot` MTD（`mtd0`）前 `0x280000` 字节中的 `U-Boot 2016.01` 字符串并**拒绝直刷 Syzygy UBI `sysupgrade.bin`**，以防软砖；落盘前须先刷入现代 **Syzygy `M6.16-OPEN` / `M6.17-OPEN` U-Boot**（详见第五节）。
-4. **两条硬约束**：64-bit FIT 镜像 + `#conf@132SG` 配置节点；`3.3V` TTL 仅接 `TX/RX/GND`，严禁接 `VCC`、严禁擦写校准分区。
+3. **两条硬约束**：64-bit FIT 镜像 + `#conf@132SG` 配置节点；`3.3V` TTL 仅接 `TX/RX/GND`，严禁接 `VCC`、严禁擦写校准分区。
 
 ---
 
