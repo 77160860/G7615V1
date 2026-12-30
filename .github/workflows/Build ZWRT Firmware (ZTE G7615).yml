@@ -105,7 +105,10 @@ jobs:
           sed -i -e '/select PACKAGE_kmod-wireguard$/d' -e '/select PACKAGE_wireguard-tools$/d' -e '/select PACKAGE_luci-proto-wireguard if PACKAGE_luci-mod-admin-full$/d' target/linux/zte/image/Config.in
           git clone --depth=1 -b main https://github.com/77160860/luci-theme-glass.git package/custom/luci-theme-glass
           # 4) 固件版本描述：ZWRT r<编译年份>-<源码 commit>（去掉 25.12-SNAPSHOT 与 r0）
-          sed -i "s|^DISTRIB_DESCRIPTION=.*|DISTRIB_DESCRIPTION='ZWRT r$(date +%Y)-$(git rev-parse --short HEAD)'|" package/base-files/files/etc/openwrt_release
+          # 同时改 openwrt_release 与 os-release：LuCI system.board 的 release.description 取自 /etc/os-release
+          FW_DESC="ZWRT r$(date +%Y)-$(git rev-parse --short HEAD)"
+          sed -i "s|^DISTRIB_DESCRIPTION=.*|DISTRIB_DESCRIPTION='${FW_DESC}'|" package/base-files/files/etc/openwrt_release
+          sed -i -e "s|^PRETTY_NAME=.*|PRETTY_NAME=\"${FW_DESC}\"|" -e "s|^OPENWRT_RELEASE=.*|OPENWRT_RELEASE=\"${FW_DESC}\"|" package/base-files/files/usr/lib/os-release
 
       - name: Update & install feeds
         working-directory: zwrt
@@ -181,14 +184,14 @@ jobs:
           new_flow = """\t\t\tlet hw = 0, sw = 0, tcp = 0, udp = 0;
           \t\t\tfor (let line = fd.read('line'); length(line); line = fd.read('line')) {
           \t\t\t\tlet is_hw = index(line, '[HW_OFFLOAD]') >= 0;
-          \t\t\t\tif (is_hw) {
-          \t\t\t\t\thw++;
-          \t\t\t\t\tlet parts = split(trim(line), /[ \\t]+/);
-          \t\t\t\t\tif (parts[0] == 'tcp') tcp++;
-          \t\t\t\t\telse if (parts[0] == 'udp') udp++;
+          \t\t\t\tlet is_offload = is_hw || index(line, '[OFFLOAD]') >= 0;
+          \t\t\t\tif (is_offload) {
+          \t\t\t\t\tif (is_hw) hw++;
+          \t\t\t\t\telse sw++;
+          \t\t\t\t\tlet proto = substr(trim(line), 0, 3);
+          \t\t\t\t\tif (proto == 'tcp') tcp++;
+          \t\t\t\t\telse if (proto == 'udp') udp++;
           \t\t\t\t}
-          \t\t\t\telse if (index(line, '[OFFLOAD]') >= 0)
-          \t\t\t\t\tsw++;
           \t\t\t}
           \t\t\tfd.close();
 
@@ -301,6 +304,7 @@ jobs:
           grep -q '^CONFIG_PACKAGE_sing-box=y$' .config || { echo "make defconfig 未选中 sing-box 核心"; exit 1; }
           grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config || { echo "make defconfig 未识别 luci-app-store"; exit 1; }
           grep -q "^DISTRIB_DESCRIPTION='ZWRT r$(date +%Y)-" package/base-files/files/etc/openwrt_release || { echo "固件版本描述未生效"; exit 1; }
+          grep -q '^OPENWRT_RELEASE="ZWRT r'"$(date +%Y)"'-' package/base-files/files/usr/lib/os-release || { echo "os-release 固件版本描述未生效"; exit 1; }
           ! grep -q "_('Hostname')," feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/10_system.js || { echo "LuCI 系统概览精简未生效"; exit 1; }
           test ! -e feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/25_storage.js || { echo "LuCI 概览存储区块未移除"; exit 1; }
           grep -q 'usr: user + nice' feeds/luci/modules/luci-base/root/usr/share/rpcd/ucode/luci || { echo "USR/SYS CPU 统计未生效"; exit 1; }
