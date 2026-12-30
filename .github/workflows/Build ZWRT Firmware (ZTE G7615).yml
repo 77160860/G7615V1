@@ -104,11 +104,16 @@ jobs:
             package/custom/sing-box/Makefile
           sed -i -e '/select PACKAGE_kmod-wireguard$/d' -e '/select PACKAGE_wireguard-tools$/d' -e '/select PACKAGE_luci-proto-wireguard if PACKAGE_luci-mod-admin-full$/d' target/linux/zte/image/Config.in
           git clone --depth=1 -b main https://github.com/77160860/luci-theme-glass.git package/custom/luci-theme-glass
-          # 4) 固件版本描述：ZWRT r<编译年份>-<源码 commit>（去掉 25.12-SNAPSHOT 与 r0）
-          # 同时改 openwrt_release 与 os-release：LuCI system.board 的 release.description 取自 /etc/os-release
+          # 4) 固件版本描述：ZWRT r<编译年份>-<源码 commit>（去掉 25.12-SNAPSHOT 与 r0-）
+          # 同时改 openwrt_release 与 os-release：LuCI system.board 的 release.description 取自 /etc/os-release，
+          # release.revision 取自 BUILD_ID，两者都不能残留 r0-<commit>
           FW_DESC="ZWRT r$(date +%Y)-$(git rev-parse --short HEAD)"
-          sed -i "s|^DISTRIB_DESCRIPTION=.*|DISTRIB_DESCRIPTION='${FW_DESC}'|" package/base-files/files/etc/openwrt_release
-          sed -i -e "s|^PRETTY_NAME=.*|PRETTY_NAME=\"${FW_DESC}\"|" -e "s|^OPENWRT_RELEASE=.*|OPENWRT_RELEASE=\"${FW_DESC}\"|" package/base-files/files/usr/lib/os-release
+          FW_REV="${FW_DESC#ZWRT }"
+          sed -i -e "s|^DISTRIB_DESCRIPTION=.*|DISTRIB_DESCRIPTION='${FW_DESC}'|" \
+                 -e "s|^DISTRIB_REVISION=.*|DISTRIB_REVISION='${FW_REV}'|" package/base-files/files/etc/openwrt_release
+          sed -i -e "s|^PRETTY_NAME=.*|PRETTY_NAME=\"${FW_DESC}\"|" \
+                 -e "s|^OPENWRT_RELEASE=.*|OPENWRT_RELEASE=\"${FW_DESC}\"|" \
+                 -e "s|^BUILD_ID=.*|BUILD_ID=\"${FW_REV}\"|" package/base-files/files/usr/lib/os-release
 
       - name: Update & install feeds
         working-directory: zwrt
@@ -228,8 +233,8 @@ jobs:
           \t\t\t\t\t\thw: res.hw ?? flow.hw,
           \t\t\t\t\t\tsw: res.sw ?? flow.sw,
           \t\t\t\t\t\tlabel: flow.label || res.label || 'NPU',
-          \t\t\t\t\t\ttcp: flow.tcp,
-          \t\t\t\t\t\tudp: flow.udp
+          \t\t\t\t\t\ttcp: res.tcp ?? flow.tcp,
+          \t\t\t\t\t\tudp: res.udp ?? flow.udp
           \t\t\t\t\t};
           \t\t\t\t});
           \t\t\t})"""
@@ -239,8 +244,92 @@ jobs:
           new_cpu_line = "\t\t\t_('CPU usage (%)'),    (cpuusage.usr != null ? 'USR: ' + cpuusage.usr + ' SYS: ' + cpuusage.sys : (cpuusage.cpuusage != null ? cpuusage.cpuusage : '?')) + zxFlowSummary(flowdata)"
           assert old_cpu_line in t, 'CPU usage 行不匹配'
           t = t.replace(old_cpu_line, new_cpu_line, 1)
+          # 固件版本只显示 release.description，绝不拼接 release.revision（避免 r0-<commit> 混入）
+          old_fw = "\t\tconst firmware = [release.description, release.revision &&\n\t\t\t!release.description?.includes(release.revision) ? release.revision : null].filter(Boolean).join(' ');"
+          assert old_fw in t, 'firmware 字段结构不匹配'
+          t = t.replace(old_fw, "\t\tconst firmware = release.description;", 1)
           q.write_text(t, encoding='utf-8')
           print('LuCI 概览 CPU/NPU 详细统计补丁已应用')
+
+          # 8) 内核 flowtable 统计按 L4 协议累加 tcp/udp：G7615 内核不在 /proc/net/nf_conntrack
+          #    打印 [OFFLOAD]/[HW_OFFLOAD] 标记，因此改由 nf_flow_clients_hw_locked 按协议计数
+          kp = Path('target/linux/zte/patches-7.3/310-netfilter-flowtable-client-stats.patch')
+          k = kp.read_text(encoding='utf-8')
+          old_struct = "+\tatomic_t hw_connections;\n+\tu32 sampled_connections;"
+          new_struct = ("+\tatomic_t hw_connections;\n"
+                        "+\tatomic_t tcp_connections;\n"
+                        "+\tatomic_t udp_connections;\n"
+                        "+\tu32 sampled_connections;\n"
+                        "+\tu32 sampled_tcp_connections;\n"
+                        "+\tu32 sampled_udp_connections;")
+          assert old_struct in k, 'nf_flow_clients 结构不匹配'
+          k = k.replace(old_struct, new_struct, 1)
+          old_hw = ("+\tint dir, level;\n+\n"
+                    "+\tif (!flow->client_active || hw_mask == old_mask)\n+\t\treturn;\n"
+                    "+\tflow->client_hw_mask = hw_mask;\n"
+                    "+\tatomic_add(!!hw_mask - !!old_mask,\n"
+                    "+\t\t   &nf_ct_net(flow->ct)->ft.clients->hw_connections);")
+          new_hw = ("+\tint dir, level, diff;\n+\tu8 proto;\n+\n"
+                    "+\tif (!flow->client_active || hw_mask == old_mask)\n+\t\treturn;\n"
+                    "+\tdiff = !!hw_mask - !!old_mask;\n"
+                    "+\tflow->client_hw_mask = hw_mask;\n"
+                    "+\tatomic_add(diff, &nf_ct_net(flow->ct)->ft.clients->hw_connections);\n"
+                    "+\tif (diff && flow->ct) {\n"
+                    "+\t\tproto = nf_ct_protonum(flow->ct);\n"
+                    "+\t\tif (proto == 6)\n"
+                    "+\t\t\tatomic_add(diff, &nf_ct_net(flow->ct)->ft.clients->tcp_connections);\n"
+                    "+\t\telse if (proto == 17)\n"
+                    "+\t\t\tatomic_add(diff, &nf_ct_net(flow->ct)->ft.clients->udp_connections);\n"
+                    "+\t}")
+          assert old_hw in k, 'nf_flow_clients_hw_locked 不匹配'
+          k = k.replace(old_hw, new_hw, 1)
+          old_sample = ("+\ttable->sampled_hw_connections = clamp(atomic_read(&table->hw_connections),\n"
+                        "+\t\t\t\t\t    0, (int)table->sampled_connections);")
+          new_sample = (old_sample + "\n"
+                        "+\ttable->sampled_tcp_connections = max(0, atomic_read(&table->tcp_connections));\n"
+                        "+\ttable->sampled_udp_connections = max(0, atomic_read(&table->udp_connections));")
+          assert old_sample in k, 'nf_flow_clients_sample 不匹配'
+          k = k.replace(old_sample, new_sample, 1)
+          old_seq = '+\tseq_printf(seq, "connections=%u hw=%u sw=%u\\n", total, hw, total - hw);'
+          new_seq = ('+\tseq_printf(seq, "connections=%u hw=%u sw=%u tcp=%u udp=%u\\n",\n'
+                     '+\t\t   total, hw, total - hw, table->sampled_tcp_connections,\n'
+                     '+\t\t   table->sampled_udp_connections);')
+          assert old_seq in k, 'nf_flow_clients_summary 不匹配'
+          k = k.replace(old_seq, new_seq, 1)
+          # 同步更新新增文件 hunk 的 + 行计数，确保 patch 可被内核构建系统 apply
+          kl = k.splitlines(keepends=True)
+          for i, ln in enumerate(kl):
+              if ln.startswith('@@ -0,0 +1,'):
+                  cnt = sum(1 for x in kl[i + 1:] if x.startswith('+') and not x.startswith('+++'))
+                  kl[i] = f'@@ -0,0 +1,{cnt} @@\n'
+                  break
+          kp.write_text(''.join(kl), encoding='utf-8')
+
+          # 9) rpcd-mod-luci summary_build 解析 tcp/udp 并上报 ubus
+          ctp = Path('feeds/luci/libs/rpcd-mod-luci/src/client-traffic.c')
+          c = ctp.read_text(encoding='utf-8')
+          old_decl = '\tuint64_t hw = 0, sw = 0, total = 0;'
+          new_decl = '\tuint64_t hw = 0, sw = 0, total = 0, tcp = 0, udp = 0;'
+          assert old_decl in c, 'summary_build 变量声明不匹配'
+          c = c.replace(old_decl, new_decl, 1)
+          old_mask = ('\t\t\t\tif (!strcmp(key, "connections") && number(value, &total)) mask |= 4;\n'
+                      '\t\t\t}\n'
+                      '\t\t\tok = mask == 7 && hw <= total && sw == total - hw;')
+          new_mask = ('\t\t\t\tif (!strcmp(key, "connections") && number(value, &total)) mask |= 4;\n'
+                      '\t\t\t\tif (!strcmp(key, "tcp") && number(value, &tcp)) mask |= 8;\n'
+                      '\t\t\t\tif (!strcmp(key, "udp") && number(value, &udp)) mask |= 16;\n'
+                      '\t\t\t}\n'
+                      '\t\t\tok = mask == 31 && hw <= total && sw == total - hw;')
+          assert old_mask in c, 'summary_build mask 计算不匹配'
+          c = c.replace(old_mask, new_mask, 1)
+          old_add = '\tblobmsg_add_u64(b, "connections", ok ? total : 0);'
+          new_add = (old_add + '\n'
+                     '\tblobmsg_add_u64(b, "tcp", ok ? tcp : 0);\n'
+                     '\tblobmsg_add_u64(b, "udp", ok ? udp : 0);')
+          assert old_add in c, 'summary_build blobmsg 不匹配'
+          c = c.replace(old_add, new_add, 1)
+          ctp.write_text(c, encoding='utf-8')
+          print('内核 flowtable 与 rpcd-mod-luci 的 NPU tcp/udp 统计补丁已应用')
           PY
           # 3) 移除 packages feed 的 sing-box 1.12.25 源码编译版，避免与自定义核心重复定义
           rm -rf package/feeds/packages/sing-box
@@ -304,11 +393,16 @@ jobs:
           grep -q '^CONFIG_PACKAGE_sing-box=y$' .config || { echo "make defconfig 未选中 sing-box 核心"; exit 1; }
           grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config || { echo "make defconfig 未识别 luci-app-store"; exit 1; }
           grep -q "^DISTRIB_DESCRIPTION='ZWRT r$(date +%Y)-" package/base-files/files/etc/openwrt_release || { echo "固件版本描述未生效"; exit 1; }
+          ! grep -q "^DISTRIB_REVISION='r0-" package/base-files/files/etc/openwrt_release || { echo "DISTRIB_REVISION 仍残留 r0- 前缀"; exit 1; }
           grep -q '^OPENWRT_RELEASE="ZWRT r'"$(date +%Y)"'-' package/base-files/files/usr/lib/os-release || { echo "os-release 固件版本描述未生效"; exit 1; }
+          grep -q '^BUILD_ID="r'"$(date +%Y)"'-' package/base-files/files/usr/lib/os-release || { echo "os-release BUILD_ID 仍残留 r0- 前缀"; exit 1; }
+          grep -q 'const firmware = release.description;' feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/10_system.js || { echo "概览固件版本未去除 revision 拼接"; exit 1; }
           ! grep -q "_('Hostname')," feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/10_system.js || { echo "LuCI 系统概览精简未生效"; exit 1; }
           test ! -e feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/25_storage.js || { echo "LuCI 概览存储区块未移除"; exit 1; }
           grep -q 'usr: user + nice' feeds/luci/modules/luci-base/root/usr/share/rpcd/ucode/luci || { echo "USR/SYS CPU 统计未生效"; exit 1; }
-          grep -q 'tcp: tcp, udp: udp' feeds/luci/modules/luci-base/root/usr/share/rpcd/ucode/luci || { echo "NPU 协议拆分未生效"; exit 1; }
+          grep -q 'tcp: tcp, udp: udp' feeds/luci/modules/luci-base/root/usr/share/rpcd/ucode/luci || { echo "NPU 协议回退拆分未生效"; exit 1; }
+          grep -q 'tcp=%u udp=%u' target/linux/zte/patches-7.3/310-netfilter-flowtable-client-stats.patch || { echo "内核 flowtable tcp/udp 统计未生效"; exit 1; }
+          grep -q 'blobmsg_add_u64(b, "tcp"' feeds/luci/libs/rpcd-mod-luci/src/client-traffic.c || { echo "rpcd-mod-luci tcp/udp 上报未生效"; exit 1; }
           grep -q "USR: ' + cpuusage.usr" feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/10_system.js || { echo "概览 USR/SYS 显示未生效"; exit 1; }
           echo "校验通过：luci-app-sing + 自定义 sing-box 核心 + iStore + LuCI 概览定制已生效"
 
