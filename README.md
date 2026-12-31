@@ -1,4 +1,4 @@
-# ZTE ZXHN G7615（ZX279132 / `zte_g7615`）ZWRT 编译与刷机指南
+# ZTE ZXHN G7615（ZX279132）ZWRT 编译与刷机指南
 <img width="1834" height="1869" alt="image" src="https://github.com/user-attachments/assets/4dcb7eff-b208-4057-9556-5ef6f0563897" />
 
 > 适用源码：`fxfall/ZWRT@next`（ImmortalWrt `openwrt-25.12`，Linux `7.3.10`）  
