@@ -210,7 +210,7 @@ jobs:
           \tif (!counts || (counts.hw == null && counts.sw == null))
           \t\treturn '';
           \tvar label = counts.label || 'NPU';
-          \treturn ', ' + label + ': ' + (counts.hw || 0) + ', Flow: ' + (counts.sw || 0);
+          \treturn ', ' + label + ': ' + (counts.hw || 0) + ', SW: ' + (counts.sw || 0);
           }"""
           new_zx = """function zxFlowSummary(counts) {
           \tif (!counts || (counts.hw == null && counts.sw == null))
