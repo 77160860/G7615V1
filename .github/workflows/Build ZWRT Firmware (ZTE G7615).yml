@@ -60,10 +60,10 @@ jobs:
             qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo time \
             uglifyjs upx-ucl unzip wget xmlto xsltproc xxd zlib1g-dev zstd
 
-      - name: Clone fxfall/ZWRT (next)
+      - name: Clone fxfall/ZWRT (master)
         id: zwrt
         run: |
-          git clone --depth=1 -b next https://github.com/fxfall/ZWRT.git zwrt
+          git clone --depth=1 -b master https://github.com/fxfall/ZWRT.git zwrt
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
@@ -446,7 +446,7 @@ jobs:
           tag_name: ${{ steps.zwrt.outputs.tag }}
           name: "ZWRT ${{ steps.zwrt.outputs.tag }}"
           body: |
-            - Source: `fxfall/ZWRT@next` (`${{ steps.zwrt.outputs.sha }}`)
+            - Source: `fxfall/ZWRT@master` (`${{ steps.zwrt.outputs.sha }}`)
             - Config: `${{ inputs.config_file || 'configs/zte_g7615.config' }}`
             - Target: `zte/zx279133` · `zte_g7615` (ZX279132)
             - Plugins: `luci-app-sing` + `luci-theme-glass` + `luci-app-store` (iStore)
