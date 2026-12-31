@@ -89,8 +89,11 @@ jobs:
           mkdir -p package/custom
           git clone --depth=1 https://github.com/77160860/luci-app-sing.git package/custom/luci-app-sing
 
-          # 2) 自定义 sing-box 核心（1.15.0-b6 预编译 ARM64 二进制）
+          # 2) 自定义 sing-box 核心（上游滚动发布预编译 ARM64 二进制）
           #    如需锁定版本，可将下文的 main 替换为固定 commit SHA
+          #    dl 缓存键不含上游资产内容，且 Makefile 的 PKG_SOURCE 固定为 sing-box-arm64，
+          #    须先清除旧缓存文件，否则会继续复用旧核心
+          rm -f dl/sing-box-arm64 dl/sing-box-amd64 dl/sing-box-unsupported
           mkdir -p package/custom/sing-box/files
           curl -fsSL https://raw.githubusercontent.com/77160860/OpenWRT/main/sing-box/Makefile \
             -o package/custom/sing-box/Makefile
@@ -98,10 +101,6 @@ jobs:
             -o package/custom/sing-box/files/sing-box.conf
           curl -fsSL https://raw.githubusercontent.com/77160860/OpenWRT/main/sing-box/files/sing-box.init \
             -o package/custom/sing-box/files/sing-box.init
-          # 上游 Makefile 为 PKG_HASH:=skip，会触发 check_download_integrity 的 FORCE 重复下载；
-          # 注入实测 SHA256（sing-box-arm64, 1.15.0-b6，43,253,920 字节）
-          sed -i 's/^PKG_HASH:=skip$/PKG_HASH:=3ea6337378bf6f8329b677e425582b616995adffbfa7a2dc2863efe9d08978ec/' \
-            package/custom/sing-box/Makefile
           sed -i -e '/select PACKAGE_kmod-wireguard$/d' -e '/select PACKAGE_wireguard-tools$/d' -e '/select PACKAGE_luci-proto-wireguard if PACKAGE_luci-mod-admin-full$/d' target/linux/zte/image/Config.in
           git clone --depth=1 -b main https://github.com/77160860/luci-theme-glass.git package/custom/luci-theme-glass
           # 4) 固件版本描述：ZWRT r<编译年份>-<源码 commit>（去掉 25.12-SNAPSHOT 与 r0-）
