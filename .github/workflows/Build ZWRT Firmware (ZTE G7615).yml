@@ -389,6 +389,7 @@ jobs:
           test -f package/custom/sing-box/Makefile || { echo "缺少自定义 sing-box 核心包"; exit 1; }
           test ! -e package/feeds/packages/sing-box || { echo "内置 sing-box 软链未移除，将产生包定义冲突"; exit 1; }
           test -f package/feeds/istore/luci-app-store/Makefile || test -f package/custom/luci-app-store/Makefile || { echo "缺少 iStore 源码"; exit 1; }
+          grep -q '^CONFIG_TARGET_zte_zx279132_DEVICE_zte_g7615=y$' .config || { echo "make defconfig 未保留 zte_g7615 设备目标"; exit 1; }
           grep -q '^CONFIG_PACKAGE_luci-app-sing=y$' .config || { echo "make defconfig 未识别 luci-app-sing"; exit 1; }
           grep -q '^CONFIG_PACKAGE_sing-box=y$' .config || { echo "make defconfig 未选中 sing-box 核心"; exit 1; }
           grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config || { echo "make defconfig 未识别 luci-app-store"; exit 1; }
@@ -427,16 +428,16 @@ jobs:
             CCACHE_DIR="$PWD/.ccache" ccache -s || true
           fi
           echo "===== 固件体积核对（G7615 rootfs 分区 104 MiB）====="
-          ls -lh bin/targets/zte/zx279133/*-zte_g7615-*
+          ls -lh bin/targets/zte/zx279132/*-zte_g7615-*
 
       - name: Collect artifacts
         env:
           ALL_KMODS: ${{ inputs.all_kmods || false }}
         run: |
           mkdir -p release
-          find zwrt/bin/targets/zte/zx279133 -maxdepth 1 -type f -exec cp -v {} release/ \;
-          if [ "${ALL_KMODS}" = "true" ] && [ -d zwrt/bin/targets/zte/zx279133/packages ]; then
-            tar -C zwrt/bin/targets/zte/zx279133 -cf - packages | zstd -T0 -9 -o release/zwrt-kmods-packages.tar.zst
+          find zwrt/bin/targets/zte/zx279132 -maxdepth 1 -type f -exec cp -v {} release/ \;
+          if [ "${ALL_KMODS}" = "true" ] && [ -d zwrt/bin/targets/zte/zx279132/packages ]; then
+            tar -C zwrt/bin/targets/zte/zx279132 -cf - packages | zstd -T0 -9 -o release/zwrt-kmods-packages.tar.zst
           fi
           ls -lh release/
 
@@ -448,6 +449,6 @@ jobs:
           body: |
             - Source: `fxfall/ZWRT@master` (`${{ steps.zwrt.outputs.sha }}`)
             - Config: `${{ inputs.config_file || 'configs/zte_g7615.config' }}`
-            - Target: `zte/zx279133` · `zte_g7615` (ZX279132)
+            - Target: `zte/zx279132` · `zte_g7615` (ZX279132)
             - Plugins: `luci-app-sing` + `luci-theme-glass` + `luci-app-store` (iStore)
           files: release/*
