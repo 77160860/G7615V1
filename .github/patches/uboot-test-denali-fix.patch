@@ -1,0 +1,49 @@
+diff --git a/tools/zwrt_zte/test_zwrt_uboot_host.py b/tools/zwrt_zte/test_zwrt_uboot_host.py
+index e0d42178..0f310ebf 100644
+--- a/tools/zwrt_zte/test_zwrt_uboot_host.py
++++ b/tools/zwrt_zte/test_zwrt_uboot_host.py
+@@ -511,7 +511,9 @@ def run_tests(uimg_paths: list):
+     assert "confirm=ERASE" in html_txt and "confirm=UBI" in html_txt and "'FORMAT'" in html_txt
+     print(f"  [PASS] WebUI LZMA1 sync & FE->BE route/param contract ({len(fe_r)} routes)")
+ 
+-    # 7. NAND controller Kconfig gating isolation (strictly scoped to fxm6000/dcmg150 prod & sr1010)
++    # 7. NAND controller Kconfig gating isolation.
++    #    SPIFC_NAND=n is strictly fxm6000/dcmg150 prod; DENALI_NAND=n is DTS-driven on
++    #    pure SPI-NAND prod boards (probe editions always keep both drivers).
+     cfg_dir = os.path.join(repo_root, "configs")
+     defconfigs = sorted(f for f in os.listdir(cfg_dir) if f.startswith("zte_") and f.endswith("_defconfig"))
+     spifc_off = []
+@@ -525,14 +527,30 @@ def run_tests(uimg_paths: list):
+     assert spifc_off == ["zte_dcmg150_defconfig", "zte_fxm6000_defconfig"], (
+         f"Unexpected SPIFC_NAND=n defconfigs: {spifc_off}"
+     )
+-    assert denali_off == ["zte_sr1010_defconfig"], (
+-        f"Unexpected DENALI_NAND=n defconfigs: {denali_off}"
++    denali_only = {
++        "zte_dcmg150_defconfig", "zte_fxm6000_defconfig",
++        "zte_sg350h_defconfig", "zte_hx5_9salite_defconfig",
++    }
++    assert denali_only.isdisjoint(denali_off), (
++        f"Denali-only boards must keep DENALI_NAND=y: {sorted(denali_only & set(denali_off))}"
+     )
++    assert "zte_sr1010_defconfig" in denali_off, "sr1010 must keep DENALI_NAND=n"
++    for df in denali_off:
++        if df == "zte_sr1010_defconfig":
++            continue  # minimal single-slot target, no parallel/SPI NAND driver
++        txt = open(os.path.join(cfg_dir, df), encoding="utf-8").read()
++        assert "# CONFIG_ZWRT_PROBE_EDITION is not set" in txt, (
++            f"PROBE-RO board {df} must keep DENALI_NAND=y"
++        )
++        assert "CONFIG_ZTE_ZX27913X_SPIFC_NAND=y" in txt, (
++            f"{df} disables DENALI_NAND without SPIFC_NAND fallback"
++        )
+     kcfg_txt = open(os.path.join(repo_root, "board/zte/zx27913x/Kconfig"), encoding="utf-8").read()
+     gen_txt = open(os.path.join(repo_root, "tools/zwrt_zte/zwrt_dts_to_uboot.py"), encoding="utf-8").read()
+     spifc_rule = "default y if (!ZWRT_BOARD_FXM6000 && !ZWRT_BOARD_DCMG150) || ZWRT_PROBE_EDITION"
+     assert spifc_rule in kcfg_txt and spifc_rule in gen_txt, "Kconfig/generator SPIFC default mismatch"
+-    print(f"  [PASS] NAND Kconfig gating matrix ({len(defconfigs)} defconfigs: SPIFC=n only fxm6000/dcmg150 prod, DENALI=n only sr1010)")
++    print(f"  [PASS] NAND Kconfig gating matrix ({len(defconfigs)} defconfigs: SPIFC=n only fxm6000/dcmg150 prod, "
++          f"DENALI=n on {len(denali_off)} pure SPI-NAND prod boards incl. sr1010)")
+ 
+     # 8. MDIO0 pinmux isolation guard for internal-GEPHY-only ZX279133 boards (BUS=0xff)
+     board_c = open(os.path.join(repo_root, "board/zte/zx27913x/zx27913x_board.c"), encoding="utf-8").read()

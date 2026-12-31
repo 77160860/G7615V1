@@ -59,6 +59,20 @@ jobs:
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
           echo "tag=uboot-g7615-${DATE}-${SHA}" >> "$GITHUB_OUTPUT"
 
+      - name: Patch upstream host test (DENALI_NAND assertion drift)
+        working-directory: zwrt-uboot
+        run: |
+          # 上游 d0bce4ed 将 DENALI_NAND 改为 DTS 门控（32 个纯 SPI-NAND 生产板关闭），
+          # 但测试仍写死仅 sr1010 关闭而误报失败；补丁幂等，上游修复后自动跳过。
+          PATCH="$GITHUB_WORKSPACE/.github/patches/uboot-test-denali-fix.patch"
+          if grep -qF 'assert denali_off == ["zte_sr1010_defconfig"]' tools/zwrt_zte/test_zwrt_uboot_host.py; then
+            git apply --check "$PATCH"
+            git apply "$PATCH"
+            echo "Applied host-test DENALI_NAND assertion fix"
+          else
+            echo "Host test already fixed upstream; skip patch"
+          fi
+
       - name: Build U-Boot .uimg (g7615 + optional probe)
         working-directory: zwrt-uboot
         env:
