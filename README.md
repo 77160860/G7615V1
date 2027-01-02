@@ -107,6 +107,7 @@ G7615V1/
    - `luci-app-sing`：从 `77160860/luci-app-sing` 克隆至 `package/custom/`；
    - 自定义 `sing-box` 核心：从 `77160860/OpenWRT@main` 取 Makefile / conf / init（预编译 `sing-box-arm64`，替换 packages feed 中 1.12.25 源码编译版），并移除 `package/feeds/packages/sing-box` 软链避免重复定义；每次构建先删除 `dl/sing-box-*` 旧缓存以拉取最新核心；
    - `luci-theme-glass`：从 `77160860/luci-theme-glass` 克隆至 `package/custom/`；
+   - `luci-app-autosign`：从 `shamisen-dev/luci-app-autosign` 克隆至 `package/custom/`（定时自动签到，仅依赖 `curl`）；
    - iStore：向 `feeds.conf.default` 追加 `linkease/istore@main` feed。
 2. **Kconfig 调整**
    - 移除 `target/linux/zte/image/Config.in` 中对 WireGuard 包的 `select`；
@@ -457,5 +458,5 @@ reset
 
 - [fxfall/ZWRT 仓库](https://github.com/fxfall/ZWRT) · [Issue #269 自动编译教程](https://github.com/fxfall/ZWRT/issues/269) · [`docs/build-and-packages/build-guide.md`](https://github.com/fxfall/ZWRT/blob/master/docs/build-and-packages/build-guide.md) · [`docs/flashing/ttl-flash-g7615.md`](https://github.com/fxfall/ZWRT/blob/master/docs/flashing/ttl-flash-g7615.md)（注意其中的旧分区描述）
 - [fxfall/zwrt-uboot](https://github.com/fxfall/zwrt-uboot)：链式引导器原理、WebUI 与完整安装器说明
-- [77160860/luci-app-sing](https://github.com/77160860/luci-app-sing) · [sing-box 预编译核心](https://github.com/77160860/OpenWRT/tree/main/sing-box) · [luci-theme-glass](https://github.com/77160860/luci-theme-glass) · [linkease/istore](https://github.com/linkease/istore)
+- [77160860/luci-app-sing](https://github.com/77160860/luci-app-sing) · [sing-box 预编译核心](https://github.com/77160860/OpenWRT/tree/main/sing-box) · [luci-theme-glass](https://github.com/77160860/luci-theme-glass) · [luci-app-autosign](https://github.com/shamisen-dev/luci-app-autosign) · [linkease/istore](https://github.com/linkease/istore)
 

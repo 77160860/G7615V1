@@ -103,6 +103,8 @@ jobs:
             -o package/custom/sing-box/files/sing-box.init
           sed -i -e '/select PACKAGE_kmod-wireguard$/d' -e '/select PACKAGE_wireguard-tools$/d' -e '/select PACKAGE_luci-proto-wireguard if PACKAGE_luci-mod-admin-full$/d' target/linux/zte/image/Config.in
           git clone --depth=1 -b main https://github.com/77160860/luci-theme-glass.git package/custom/luci-theme-glass
+          # 3.5) 定时自动签到面板（纯 Shell + LuCI JS，仅依赖 curl）
+          git clone --depth=1 https://github.com/shamisen-dev/luci-app-autosign.git package/custom/luci-app-autosign
           # 4) 固件版本描述：ZWRT r<编译年份>-<源码 commit>（去掉 25.12-SNAPSHOT 与 r0-）
           # 同时改 openwrt_release 与 os-release：LuCI system.board 的 release.description 取自 /etc/os-release，
           # release.revision 取自 BUILD_ID，两者都不能残留 r0-<commit>
@@ -388,10 +390,12 @@ jobs:
           test -f package/custom/sing-box/Makefile || { echo "缺少自定义 sing-box 核心包"; exit 1; }
           test ! -e package/feeds/packages/sing-box || { echo "内置 sing-box 软链未移除，将产生包定义冲突"; exit 1; }
           test -f package/feeds/istore/luci-app-store/Makefile || test -f package/custom/luci-app-store/Makefile || { echo "缺少 iStore 源码"; exit 1; }
+          test -f package/custom/luci-app-autosign/Makefile || { echo "缺少 luci-app-autosign 源码"; exit 1; }
           grep -q '^CONFIG_TARGET_zte_zx279132_DEVICE_zte_g7615=y$' .config || { echo "make defconfig 未保留 zte_g7615 设备目标"; exit 1; }
           grep -q '^CONFIG_PACKAGE_luci-app-sing=y$' .config || { echo "make defconfig 未识别 luci-app-sing"; exit 1; }
           grep -q '^CONFIG_PACKAGE_sing-box=y$' .config || { echo "make defconfig 未选中 sing-box 核心"; exit 1; }
           grep -q '^CONFIG_PACKAGE_luci-app-store=y$' .config || { echo "make defconfig 未识别 luci-app-store"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-app-autosign=y$' .config || { echo "make defconfig 未识别 luci-app-autosign"; exit 1; }
           grep -q "^DISTRIB_DESCRIPTION='ZWRT r$(date +%Y)-" package/base-files/files/etc/openwrt_release || { echo "固件版本描述未生效"; exit 1; }
           ! grep -q "^DISTRIB_REVISION='r0-" package/base-files/files/etc/openwrt_release || { echo "DISTRIB_REVISION 仍残留 r0- 前缀"; exit 1; }
           grep -q '^OPENWRT_RELEASE="ZWRT r'"$(date +%Y)"'-' package/base-files/files/usr/lib/os-release || { echo "os-release 固件版本描述未生效"; exit 1; }
@@ -405,7 +409,7 @@ jobs:
           grep -q 'blobmsg_add_u64(b, "tcp"' feeds/luci/libs/rpcd-mod-luci/src/client-traffic.c || { echo "rpcd-mod-luci tcp/udp 上报未生效"; exit 1; }
           grep -q "USR: ' + cpuusage.usr" feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/10_system.js || { echo "概览 USR/SYS 显示未生效"; exit 1; }
           grep -q "' (TCP: '" feeds/luci/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/10_system.js || { echo "概览 TCP/UDP 大写显示未生效"; exit 1; }
-          echo "校验通过：luci-app-sing + 自定义 sing-box 核心 + iStore + LuCI 概览定制已生效"
+          echo "校验通过：luci-app-sing + 自定义 sing-box 核心 + luci-app-autosign + iStore + LuCI 概览定制已生效"
 
       - name: Download sources
         working-directory: zwrt
@@ -449,5 +453,5 @@ jobs:
             - Source: `fxfall/ZWRT@master` (`${{ steps.zwrt.outputs.sha }}`)
             - Config: `${{ inputs.config_file || 'configs/zte_g7615.config' }}`
             - Target: `zte/zx279132` · `zte_g7615` (ZX279132)
-            - Plugins: `luci-app-sing` + `luci-theme-glass` + `luci-app-store` (iStore)
+            - Plugins: `luci-app-sing` + `luci-theme-glass` + `luci-app-autosign` + `luci-app-store` (iStore)
           files: release/*
